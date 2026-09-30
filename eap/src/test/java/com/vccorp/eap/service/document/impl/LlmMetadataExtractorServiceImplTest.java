@@ -39,7 +39,7 @@ public class LlmMetadataExtractorServiceImplTest {
         Map<String, Object> result = extractorService.extractMetadata("Quy trình xin nghỉ thai sản của phòng Nhân sự?");
 
         assertNotNull(result);
-        assertEquals("guide", result.get("doc_type"));
+        assertEquals("guide", result.get("doc_type"), "Query filter metadata should preserve valid doc_type");
         assertEquals(List.of("hr_policy", "compensation_benefits"), result.get("topics"));
         assertEquals(List.of("dept:phòng nhân sự", "person:nguyễn văn a"), result.get("entities"));
         assertEquals(List.of("năm 2026"), result.get("time_refs"));
@@ -62,7 +62,25 @@ public class LlmMetadataExtractorServiceImplTest {
         assertNotNull(result);
         assertFalse(result.containsKey("doc_type"), "doc_type should be omitted if 'other'");
         assertFalse(result.containsKey("topics"), "topics should be omitted if 'general_info'");
-        assertEquals(List.of("loc:bái đính", "concept:danh lam thắng cảnh"), result.get("entities"));
+        assertEquals(List.of("loc:bái đính", "concept:danh lam thắng cảnh"), result.get("entities"), "Should preserve both hard entities and concepts");
+    }
+
+    @Test
+    public void testExtractMetadataPreservesBothHardEntitiesAndConceptsDetailed() {
+        StubLlmClient stubClient = new StubLlmClient();
+        Map<String, Object> mockLlmOutput = new HashMap<>();
+        mockLlmOutput.put("doc_type", "regulation");
+        mockLlmOutput.put("topics", List.of("compensation_benefits"));
+        mockLlmOutput.put("entities", List.of("PERSON:Thực Tập Sinh", "CONCEPT:Ăn Trưa", "CONCEPT:Gửi Xe"));
+        stubClient.responseToReturn = mockLlmOutput;
+
+        LlmMetadataExtractorServiceImpl extractorService = new LlmMetadataExtractorServiceImpl(stubClient, 5000L, 40000L);
+        Map<String, Object> result = extractorService.extractMetadata("Thực tập sinh có được hỗ trợ tiền ăn trưa và gửi xe không?");
+
+        assertNotNull(result);
+        assertEquals("regulation", result.get("doc_type"));
+        assertEquals(List.of("compensation_benefits"), result.get("topics"));
+        assertEquals(List.of("person:thực tập sinh", "concept:ăn trưa", "concept:gửi xe"), result.get("entities"));
     }
 
     @Test

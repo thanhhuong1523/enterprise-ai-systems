@@ -90,7 +90,11 @@ eap:
   llm:
     query-timeout-ms: 15000
     chunk-timeout-ms: 40000
-    connect-timeout-ms: 1000
+  multiagent:
+    storage-base-dir: ./eap-storage/tasks
+    step-timeout-ms: 60000
+    max-global-retries: 5
+    max-per-agent-retries: 2
 
 logging:
   level:
