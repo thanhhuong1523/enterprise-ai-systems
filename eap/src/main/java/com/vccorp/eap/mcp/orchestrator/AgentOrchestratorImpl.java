@@ -50,9 +50,10 @@ public class AgentOrchestratorImpl implements AgentOrchestrator {
     private final ObjectMapper objectMapper;
     private final AsyncTaskExecutor mcpTaskExecutor;
     private final ToolCatalogRegistry toolCatalogRegistry;
+    private final com.vccorp.eap.classifier.MultiAgentIntentClassifier intentClassifier;
+    private final com.vccorp.eap.supervisor.SupervisorOrchestrator supervisorOrchestrator;
 
-    @Value("${eap.mcp.sse-timeout-ms:120000}")
-    private final long sseTimeoutMs = 120_000L;
+    private final long sseTimeoutMs;
 
     @Autowired
     public AgentOrchestratorImpl(LlmClient llmClient,
@@ -62,7 +63,10 @@ public class AgentOrchestratorImpl implements AgentOrchestrator {
                                  ToolLoopGuard toolLoopGuard,
                                  ObjectMapper objectMapper,
                                  @Qualifier("mcpTaskExecutor") AsyncTaskExecutor mcpTaskExecutor,
-                                 ToolCatalogRegistry toolCatalogRegistry) {
+                                 ToolCatalogRegistry toolCatalogRegistry,
+                                 @Autowired(required = false) com.vccorp.eap.classifier.MultiAgentIntentClassifier intentClassifier,
+                                 @Autowired(required = false) com.vccorp.eap.supervisor.SupervisorOrchestrator supervisorOrchestrator,
+                                 @Value("${eap.mcp.sse-timeout-ms:300000}") long sseTimeoutMs) {
         this.llmClient = llmClient;
         this.toolDispatcher = toolDispatcher;
         this.resilienceEngine = resilienceEngine;
@@ -71,6 +75,32 @@ public class AgentOrchestratorImpl implements AgentOrchestrator {
         this.objectMapper = objectMapper;
         this.mcpTaskExecutor = mcpTaskExecutor;
         this.toolCatalogRegistry = toolCatalogRegistry;
+        this.intentClassifier = intentClassifier;
+        this.supervisorOrchestrator = supervisorOrchestrator;
+        this.sseTimeoutMs = sseTimeoutMs > 0 ? sseTimeoutMs : 300_000L;
+    }
+
+    public AgentOrchestratorImpl(LlmClient llmClient,
+                                 ToolDispatcher toolDispatcher,
+                                 ResilienceEngineFacade resilienceEngine,
+                                 FailFastValidator failFastValidator,
+                                 ToolLoopGuard toolLoopGuard,
+                                 ObjectMapper objectMapper,
+                                 AsyncTaskExecutor mcpTaskExecutor,
+                                 ToolCatalogRegistry toolCatalogRegistry,
+                                 com.vccorp.eap.classifier.MultiAgentIntentClassifier intentClassifier,
+                                 com.vccorp.eap.supervisor.SupervisorOrchestrator supervisorOrchestrator) {
+        this(llmClient,
+             toolDispatcher,
+             resilienceEngine,
+             failFastValidator,
+             toolLoopGuard,
+             objectMapper,
+             mcpTaskExecutor,
+             toolCatalogRegistry,
+             intentClassifier,
+             supervisorOrchestrator,
+             300_000L);
     }
 
     /**
@@ -92,7 +122,10 @@ public class AgentOrchestratorImpl implements AgentOrchestrator {
              toolLoopGuard,
              objectMapper,
              mcpTaskExecutor,
-             toolCatalogRegistry);
+             toolCatalogRegistry,
+             null,
+             null,
+             300_000L);
     }
 
     @Override
@@ -106,6 +139,13 @@ public class AgentOrchestratorImpl implements AgentOrchestrator {
             emitter.complete();
         });
         emitter.onError(e -> log.error("Lỗi trên kênh SSE chat stream: {}", e.getMessage()));
+
+        // Phân loại ý định: Nếu là yêu cầu Deep Research, chuyển giao sang SupervisorOrchestrator
+        if (intentClassifier != null && supervisorOrchestrator != null && intentClassifier.isDeepResearch(userPrompt)) {
+            log.info("Phát hiện yêu cầu DEEP_RESEARCH -> Kích hoạt SupervisorOrchestrator");
+            supervisorOrchestrator.executeWorkflowStream(userPrompt, emitter, context);
+            return emitter;
+        }
 
         mcpTaskExecutor.execute(() -> {
             try {

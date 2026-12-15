@@ -35,10 +35,10 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
+    show-sql: false
     properties:
       hibernate:
-        format_sql: true
+        format_sql: false
   flyway:
     enabled: true
     locations: classpath:db/migration
@@ -62,6 +62,8 @@ spring:
         version: 1.0.0
         type: sync
         protocol: streamable
+        streamable-http:
+          mcp-endpoint: /mcp-v1
     embedding:
       transformer:
         onnx:
@@ -71,7 +73,7 @@ spring:
 
 jwt:
   secret: ${JWT_SECRET:vcc-eap-super-secret-signing-key-256-bits-base64-secure-value-safe-for-hs256}
-  expiration-ms: 900000 # 15 minutes
+  expiration-ms: 9000000 # 15 minutes
   refresh-expiration-ms: 604800000 # 7 days
 
 gemini:
@@ -100,6 +102,19 @@ eap:
     query-timeout-ms: ${EAP_LLM_QUERY_TIMEOUT_MS:15000}
     chunk-timeout-ms: 40000
     connect-timeout-ms: 1000
+  multiagent:
+    storage-base-dir: ${TASK_STORAGE_PATH:./eap-storage/tasks}
+    step-timeout-ms: ${MULTIAGENT_STEP_TIMEOUT_MS:60000}
+    max-global-retries: ${MULTIAGENT_MAX_GLOBAL_RETRIES:10}
+    max-per-agent-retries: ${MULTIAGENT_MAX_PER_AGENT_RETRIES:5}
+    cleanup-cron: ${MULTIAGENT_CLEANUP_CRON:0 0 2 * * ?}
+    cleanup-retention-days: ${MULTIAGENT_CLEANUP_RETENTION_DAYS:30}
+    chaos:
+      enabled: ${CHAOS_HOOK_ENABLED:true}
+      flag-dir: ${CHAOS_FLAG_DIR:/tmp}
+      auto-consume: ${CHAOS_AUTO_CONSUME:true}
+  mcp:
+    sse-timeout-ms: ${EAP_SSE_TIMEOUT_MS:300000}
 
 logging:
   level:
@@ -112,3 +127,6 @@ logging:
     com.vccorp.eap.service.storage: DEBUG
     com.zaxxer.hikari: INFO
     org.flywaydb: INFO
+    org.hibernate.SQL: WARN
+    org.hibernate.orm.jdbc.bind: WARN
+    org.hibernate.type.descriptor.sql: WARN

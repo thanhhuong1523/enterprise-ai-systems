@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { getAccessToken, getApiBaseUrl } from '@/api/client';
 import { useAuth } from '@/store/AuthContext';
-import { MessageSquare, X, Send, Bot, FileText, Sparkles, Loader2, CheckCircle2, AlertCircle, ChevronDown, ChevronRight } from 'lucide-react';
+import { MessageSquare, X, Send, Bot, FileText, Sparkles, Loader2, CheckCircle2, AlertCircle, ChevronDown, ChevronRight, FileDown, Download } from 'lucide-react';
 
 interface ReasoningStep {
   step: number;
@@ -15,6 +15,13 @@ interface ActionStep {
   status: 'CALLING_TOOL' | 'SUCCESS' | 'ERROR';
 }
 
+export interface DownloadableFile {
+  fileName: string;
+  content: string;
+  downloadUrl?: string;
+  size?: number;
+}
+
 interface Message {
   sender: 'user' | 'assistant';
   text: string;
@@ -23,6 +30,7 @@ interface Message {
   reasoningSteps?: ReasoningStep[];
   isThinking?: boolean;
   statusMessage?: string;
+  file?: DownloadableFile;
 }
 
 const cleanPlainText = (text: string): string => {
@@ -32,6 +40,94 @@ const cleanPlainText = (text: string): string => {
     .replace(/(^|\n)\s*\*\s+/g, '$1- ')
     .replace(/\*([^*]+)\*/g, '$1')
     .trim();
+};
+
+const renderInlineStyles = (text: string): React.ReactNode => {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return <strong key={i} className="font-semibold text-foreground">{part.slice(2, -2)}</strong>;
+    }
+    return part;
+  });
+};
+
+const renderFormattedContent = (content: string): React.ReactNode => {
+  if (!content) return null;
+
+  const lines = content.split('\n');
+  const elements: React.ReactNode[] = [];
+  let listItems: string[] = [];
+
+  const flushList = (keyPrefix: string) => {
+    if (listItems.length > 0) {
+      elements.push(
+        <ul key={`${keyPrefix}-list`} className="space-y-1 my-1.5 pl-4 list-disc marker:text-indigo-500 text-xs sm:text-sm">
+          {listItems.map((item, i) => (
+            <li key={i} className="leading-relaxed text-foreground/90">
+              {renderInlineStyles(item)}
+            </li>
+          ))}
+        </ul>
+      );
+      listItems = [];
+    }
+  };
+
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+
+    if (!line) {
+      flushList(`flush-${idx}`);
+      return;
+    }
+
+    if (line.startsWith('# ')) {
+      flushList(`h1-${idx}`);
+      elements.push(
+        <h1 key={`h1-${idx}`} className="text-base sm:text-lg font-bold text-indigo-900 dark:text-indigo-200 mt-3 mb-1.5 pb-1 border-b border-indigo-200/50 dark:border-indigo-800/40">
+          {line.substring(2)}
+        </h1>
+      );
+    } else if (line.startsWith('## ')) {
+      flushList(`h2-${idx}`);
+      elements.push(
+        <h2 key={`h2-${idx}`} className="text-sm sm:text-base font-semibold text-indigo-700 dark:text-indigo-300 mt-2.5 mb-1 pb-0.5 border-b border-border/40">
+          {line.substring(3)}
+        </h2>
+      );
+    } else if (line.startsWith('### ')) {
+      flushList(`h3-${idx}`);
+      elements.push(
+        <h3 key={`h3-${idx}`} className="text-xs sm:text-sm font-semibold text-foreground/90 mt-2 mb-0.5">
+          {line.substring(4)}
+        </h3>
+      );
+    } else if (line === '---' || line === '***' || line === '___') {
+      flushList(`hr-${idx}`);
+      elements.push(<hr key={`hr-${idx}`} className="my-2 border-border/60" />);
+    } else if (line.startsWith('- ') || line.startsWith('* ')) {
+      listItems.push(line.substring(2));
+    } else if (/^\d+\.\s+/.test(line)) {
+      flushList(`num-${idx}`);
+      elements.push(
+        <div key={`num-${idx}`} className="text-xs sm:text-sm leading-relaxed my-1 pl-1 text-foreground/90">
+          <span className="font-semibold text-indigo-600 dark:text-indigo-400 mr-1.5">{line.match(/^\d+\./)?.[0]}</span>
+          {renderInlineStyles(line.replace(/^\d+\.\s+/, ''))}
+        </div>
+      );
+    } else {
+      flushList(`p-${idx}`);
+      elements.push(
+        <p key={`p-${idx}`} className="text-xs sm:text-sm leading-relaxed my-1 text-foreground/90">
+          {renderInlineStyles(line)}
+        </p>
+      );
+    }
+  });
+
+  flushList('final');
+  return <div className="space-y-1">{elements}</div>;
 };
 
 const ReasoningPanel: React.FC<{ steps?: ReasoningStep[] }> = ({ steps }) => {
@@ -105,6 +201,52 @@ export const ChatWidget: React.FC = () => {
     return null;
   }
 
+  const handleDownloadFile = async (file: DownloadableFile) => {
+    if (!file) return;
+
+    // Ưu tiên tải trực tiếp từ backend API (đặc biệt là tệp PDF khổ A4)
+    if (file.downloadUrl) {
+      try {
+        const token = getAccessToken();
+        const baseUrl = getApiBaseUrl();
+        const fullUrl = file.downloadUrl.startsWith('http') ? file.downloadUrl : `${baseUrl}${file.downloadUrl}`;
+        const resp = await fetch(fullUrl, {
+          headers: {
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          },
+          credentials: 'include'
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = file.fileName || 'Bao_cao.pdf';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+        return;
+      } catch (err) {
+        console.error('Lỗi khi tải file qua API downloadUrl:', err);
+      }
+    }
+
+    // Fallback nếu không có downloadUrl
+    if (file.content) {
+      const isPdf = file.fileName?.endsWith('.pdf');
+      const blob = new Blob([file.content], { type: isPdf ? 'application/pdf' : 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.fileName || (isPdf ? 'Bao_cao.pdf' : 'Bao_cao.md');
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }
+  };
+
   const handleSend = async () => {
     if (!input.trim() || loading) return;
     const userMessage = input.trim();
@@ -123,6 +265,7 @@ export const ChatWidget: React.FC = () => {
       }
     ]);
     setLoading(true);
+    let terminalEventReceived = false;
 
     try {
       const token = getAccessToken();
@@ -169,18 +312,78 @@ export const ChatWidget: React.FC = () => {
           if (!block.trim()) continue;
 
           let eventName = 'message';
-          let dataStr = '';
+          const dataLines: string[] = [];
 
           for (const rawLine of block.split('\n')) {
-            const line = rawLine.trim();
-            if (line.startsWith('event:')) {
-              eventName = line.substring(6).trim();
-            } else if (line.startsWith('data:')) {
-              dataStr = line.substring(5).trim();
+            const trimmed = rawLine.trim();
+            if (trimmed.startsWith('event:')) {
+              eventName = trimmed.substring(6).trim();
+            } else if (rawLine.startsWith('data:')) {
+              let val = rawLine.substring(5);
+              if (val.startsWith(' ')) val = val.substring(1);
+              dataLines.push(val);
             }
           }
 
-          if (!dataStr) continue;
+          const dataStr = dataLines.join('\n');
+
+          if (eventName === 'heartbeat') {
+            // Nhịp tim 15s giữ kết nối, bỏ qua không cần render
+            continue;
+          }
+
+          if (eventName === 'final_result') {
+            terminalEventReceived = true;
+            let reportText = dataStr;
+            let fileName = 'Bao_cao_nghien_cuu.md';
+            let downloadUrl = '';
+            try {
+              const parsed = JSON.parse(dataStr);
+              if (parsed && typeof parsed === 'object') {
+                reportText = parsed.report || parsed.text || parsed.content || dataStr;
+                fileName = parsed.fileName || fileName;
+                downloadUrl = parsed.downloadUrl || '';
+              }
+            } catch {
+              // dataStr is raw string
+            }
+            setMessages(prev => {
+              const updated = [...prev];
+              const lastMsg = { ...updated[updated.length - 1] };
+              if (lastMsg.sender !== 'assistant') return prev;
+              lastMsg.text = reportText;
+              lastMsg.isThinking = false;
+              lastMsg.statusMessage = undefined;
+              lastMsg.file = {
+                fileName,
+                content: reportText,
+                downloadUrl,
+                size: new Blob([reportText]).size
+              };
+              updated[updated.length - 1] = lastMsg;
+              return updated;
+            });
+            continue;
+          }
+
+          if (eventName === 'done') {
+            terminalEventReceived = true;
+            setMessages(prev => {
+              const updated = [...prev];
+              const lastMsg = { ...updated[updated.length - 1] };
+              if (lastMsg.sender !== 'assistant') return prev;
+              lastMsg.isThinking = false;
+              lastMsg.statusMessage = undefined;
+              if (lastMsg.steps && lastMsg.steps.length > 0) {
+                lastMsg.steps = lastMsg.steps.map(s =>
+                  s.status === 'CALLING_TOOL' ? { ...s, status: 'SUCCESS' as const } : s
+                );
+              }
+              updated[updated.length - 1] = lastMsg;
+              return updated;
+            });
+            continue;
+          }
 
           try {
             const eventData = JSON.parse(dataStr);
@@ -190,7 +393,50 @@ export const ChatWidget: React.FC = () => {
               const lastMsg = { ...updated[updated.length - 1] };
               if (lastMsg.sender !== 'assistant') return prev;
 
-              if (eventName === 'thinking') {
+              if (eventName === 'agent_status') {
+                lastMsg.statusMessage = eventData.message || '🧭 Đang xử lý quy trình đa tác tử...';
+                lastMsg.isThinking = true;
+              } else if (eventName === 'agent_thought') {
+                const currentReasoning = [...(lastMsg.reasoningSteps || [])];
+                const thoughtText = eventData.thought || '';
+                if (thoughtText) {
+                  const agentTag = eventData.agent ? `[${eventData.agent.toUpperCase()}] ` : '';
+                  currentReasoning.push({
+                    step: currentReasoning.length + 1,
+                    thought: `${agentTag}${thoughtText}`
+                  });
+                  lastMsg.reasoningSteps = currentReasoning;
+                }
+                lastMsg.isThinking = true;
+              } else if (eventName === 'agent_feedback') {
+                lastMsg.statusMessage = `💬 Phản hồi: ${eventData.feedback || ''}`;
+                lastMsg.isThinking = true;
+              } else if (eventName === 'final_result') {
+                const report = eventData.report || '';
+                lastMsg.text = report;
+                lastMsg.isThinking = false;
+                lastMsg.statusMessage = undefined;
+                lastMsg.file = {
+                  fileName: eventData.fileName || 'Bao_cao.pdf',
+                  content: report,
+                  downloadUrl: eventData.downloadUrl,
+                  size: new Blob([report]).size
+                };
+              } else if (eventName === 'warning_result') {
+                terminalEventReceived = true;
+                const report = eventData.report || '';
+                const warning = eventData.warning || '';
+                const fullText = warning ? `${warning}\n\n---\n\n${report}` : report;
+                lastMsg.text = fullText;
+                lastMsg.isThinking = false;
+                lastMsg.statusMessage = undefined;
+                lastMsg.file = {
+                  fileName: eventData.fileName || 'Bao_cao_kem_canh_bao.pdf',
+                  content: fullText,
+                  downloadUrl: eventData.downloadUrl,
+                  size: new Blob([fullText]).size
+                };
+              } else if (eventName === 'thinking') {
                 lastMsg.statusMessage = eventData.message || 'Đang phân tích yêu cầu...';
                 lastMsg.isThinking = true;
               } else if (eventName === 'reasoning') {
@@ -236,13 +482,24 @@ export const ChatWidget: React.FC = () => {
                 lastMsg.steps = currentSteps;
                 lastMsg.statusMessage = eventData.label;
               } else if (eventName === 'content') {
-                lastMsg.text = cleanPlainText(eventData.text || '');
+                terminalEventReceived = true;
+                const contentText = eventData.text || '';
+                lastMsg.text = contentText;
+                if (eventData.fileName) {
+                  lastMsg.file = {
+                    fileName: eventData.fileName,
+                    content: contentText,
+                    downloadUrl: eventData.downloadUrl,
+                    size: new Blob([contentText]).size
+                  };
+                }
                 if (eventData.chunks && Array.isArray(eventData.chunks)) {
                   lastMsg.chunks = eventData.chunks;
                 }
                 lastMsg.isThinking = false;
                 lastMsg.statusMessage = undefined;
               } else if (eventName === 'error') {
+                terminalEventReceived = true;
                 const errMsg = eventData.message ? cleanPlainText(eventData.message) : 'Có lỗi xảy ra trong quá trình xử lý.';
                 lastMsg.text = errMsg.startsWith('⚠️') ? errMsg : `⚠️ ${errMsg}`;
                 lastMsg.isThinking = false;
@@ -253,6 +510,7 @@ export const ChatWidget: React.FC = () => {
                   );
                 }
               } else if (eventName === 'done') {
+                terminalEventReceived = true;
                 lastMsg.isThinking = false;
                 lastMsg.statusMessage = undefined;
                 if (lastMsg.steps && lastMsg.steps.length > 0) {
@@ -302,12 +560,18 @@ export const ChatWidget: React.FC = () => {
           lastMsg.statusMessage = undefined;
           if (lastMsg.steps && lastMsg.steps.length > 0) {
             lastMsg.steps = lastMsg.steps.map(s =>
-              s.status === 'CALLING_TOOL' ? { ...s, status: 'ERROR' as const } : s
+              s.status === 'CALLING_TOOL' ? { ...s, status: (terminalEventReceived ? 'SUCCESS' : 'ERROR') as 'SUCCESS' | 'ERROR' } : s
             );
           }
           // Nếu không có cả text lẫn steps mà luồng đã kết thúc
           if (!lastMsg.text && (!lastMsg.steps || lastMsg.steps.length === 0)) {
-            lastMsg.text = 'Đã hoàn tất xử lý yêu cầu.';
+            if (terminalEventReceived) {
+              lastMsg.text = 'Đã hoàn tất xử lý yêu cầu.';
+            } else {
+              lastMsg.text = '⚠️ Kết nối tới Trợ lý AI bị gián đoạn hoặc quá thời gian chờ (SSE Timeout). Vui lòng thử lại hoặc tải lại trang.';
+            }
+          } else if (!lastMsg.text && !terminalEventReceived) {
+            lastMsg.text = '⚠️ Quá trình thực thi bị gián đoạn trước khi hoàn tất.';
           }
           updated[updated.length - 1] = lastMsg;
         }
@@ -416,9 +680,62 @@ export const ChatWidget: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Message Content */}
+                  {/* Message Content with Rich Typography */}
                   {msg.text && (
-                    <p className="text-sm whitespace-pre-line leading-relaxed">{cleanPlainText(msg.text)}</p>
+                    <div className="text-sm leading-relaxed">
+                      {msg.sender === 'user' ? (
+                        <p className="whitespace-pre-wrap">{msg.text}</p>
+                      ) : (
+                        renderFormattedContent(msg.text)
+                      )}
+                    </div>
+                  )}
+
+                  {/* Downloadable File Attachment Card (Red PDF Theme / Markdown fallback) */}
+                  {msg.file && (
+                    <div className={`mt-3 p-3 rounded-xl border shadow-sm flex items-center justify-between gap-3 ${
+                      msg.file.fileName?.endsWith('.pdf')
+                        ? 'bg-gradient-to-r from-red-50/90 to-rose-50/90 dark:from-red-950/40 dark:to-rose-950/40 border-red-200/80 dark:border-red-800/60'
+                        : 'bg-gradient-to-r from-indigo-50/90 to-purple-50/90 dark:from-indigo-950/40 dark:to-purple-950/40 border-indigo-200/80 dark:border-indigo-800/60'
+                    }`}>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className={`w-10 h-10 rounded-xl text-white flex items-center justify-center shrink-0 shadow-sm ${
+                          msg.file.fileName?.endsWith('.pdf')
+                            ? 'bg-gradient-to-br from-red-600 to-rose-600'
+                            : 'bg-gradient-to-br from-indigo-600 to-purple-600'
+                        }`}>
+                          {msg.file.fileName?.endsWith('.pdf') ? (
+                            <FileText className="w-5 h-5 text-white" />
+                          ) : (
+                            <FileDown className="w-5 h-5 text-white" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-800 dark:text-zinc-100 truncate" title={msg.file.fileName}>
+                            {msg.file.fileName}
+                          </p>
+                          <p className="text-[10px] text-muted-foreground flex items-center gap-1">
+                            {msg.file.fileName?.endsWith('.pdf') ? (
+                              <span className="font-medium text-red-600 dark:text-red-400">Tệp báo cáo PDF (Khổ A4) • Đã nghiệm thu</span>
+                            ) : (
+                              <span>Tệp báo cáo Markdown • {(msg.file.size ? (msg.file.size / 1024).toFixed(1) : '1.0')} KB</span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadFile(msg.file!)}
+                        className={`px-3.5 py-1.5 active:scale-95 text-white text-xs font-medium rounded-lg flex items-center gap-1.5 transition-all shrink-0 shadow-sm cursor-pointer border-0 ${
+                          msg.file.fileName?.endsWith('.pdf')
+                            ? 'bg-red-600 hover:bg-red-700'
+                            : 'bg-indigo-600 hover:bg-indigo-700'
+                        }`}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{msg.file.fileName?.endsWith('.pdf') ? 'Tải báo cáo PDF' : 'Tải file'}</span>
+                      </button>
+                    </div>
                   )}
 
                   {/* Thinking Status Indicator */}

@@ -66,7 +66,8 @@ public class LlmMetadataExtractorServiceImpl implements LlmMetadataExtractorServ
                 if (lowerVal.isBlank()) {
                     continue;
                 }
-                if (isQueryFilter && "doc_type".equalsIgnoreCase(key) && ("other".equals(lowerVal) || "none".equals(lowerVal) || "unknown".equals(lowerVal) || "null".equals(lowerVal))) {
+                if (isQueryFilter && "doc_type".equalsIgnoreCase(key)
+                        && ("other".equals(lowerVal) || "none".equals(lowerVal) || "unknown".equals(lowerVal) || "null".equals(lowerVal))) {
                     continue;
                 }
                 normalized.put(key, lowerVal);
@@ -90,12 +91,107 @@ public class LlmMetadataExtractorServiceImpl implements LlmMetadataExtractorServ
                 normalized.put(key, val);
             }
         }
+
+        if (isQueryFilter) {
+            // 1. doc_type: nếu là giá trị chung chung hoặc không hợp lệ -> loại bỏ
+            Object docTypeObj = normalized.get("doc_type");
+            if (docTypeObj instanceof String dt) {
+                if ("other".equals(dt) || "general_info".equals(dt) || "none".equals(dt)
+                        || "unknown".equals(dt) || "null".equals(dt) || dt.isBlank()) {
+                    normalized.remove("doc_type");
+                }
+            }
+
+            // 2. topics: giữ tối đa 2 chủ đề liên quan nhất; loại bỏ general_info/other
+            Object topicsObj = normalized.get("topics");
+            if (topicsObj instanceof List<?> topicsList && !topicsList.isEmpty()) {
+                List<String> validTopics = new ArrayList<>();
+                for (Object t : topicsList) {
+                    if (t != null) {
+                        String st = t.toString().trim().toLowerCase(Locale.ROOT);
+                        if (!st.isBlank() && !"general_info".equals(st) && !"other".equals(st)
+                                && !"none".equals(st) && !"unknown".equals(st)) {
+                            if (!validTopics.contains(st)) {
+                                validTopics.add(st);
+                            }
+                        }
+                    }
+                }
+                if (validTopics.isEmpty()) {
+                    normalized.remove("topics");
+                } else {
+                    normalized.put("topics", validTopics.subList(0, Math.min(2, validTopics.size())));
+                }
+            }
+
+            // 3. entities: trích xuất chi tiết hơn - giữ cả thực thể cụ thể và khái niệm nòng cốt (tối đa 4 entities)
+            Object entitiesObj = normalized.get("entities");
+            if (entitiesObj instanceof List<?> entitiesList && !entitiesList.isEmpty()) {
+                List<String> strEntities = new ArrayList<>();
+                for (Object o : entitiesList) {
+                    if (o != null) {
+                        String s = o.toString().trim().toLowerCase(Locale.ROOT);
+                        if (!s.isBlank() && !strEntities.contains(s)) {
+                            strEntities.add(s);
+                        }
+                    }
+                }
+
+                List<String> hardEntities = new ArrayList<>();
+                List<String> softEntities = new ArrayList<>();
+                for (String e : strEntities) {
+                    if (e.startsWith("dept:") || e.startsWith("loc:") || e.startsWith("law:")
+                            || e.startsWith("org:") || e.startsWith("product:")
+                            || e.startsWith("person:") || e.startsWith("tech:")
+                            || e.startsWith("standard:")) {
+                        hardEntities.add(e);
+                    } else {
+                        softEntities.add(e);
+                    }
+                }
+
+                List<String> detailedEntities = new ArrayList<>();
+                // Giữ các thực thể định danh cụ thể (tối đa 3)
+                detailedEntities.addAll(hardEntities.subList(0, Math.min(3, hardEntities.size())));
+                // Giữ thêm concepts/soft entities để không làm mất từ khóa và ngữ cảnh nghiệp vụ nòng cốt
+                int remainingSlots = Math.max(0, 4 - detailedEntities.size());
+                if (remainingSlots > 0 && !softEntities.isEmpty()) {
+                    detailedEntities.addAll(softEntities.subList(0, Math.min(remainingSlots, softEntities.size())));
+                }
+
+                if (detailedEntities.isEmpty()) {
+                    normalized.remove("entities");
+                } else {
+                    normalized.put("entities", detailedEntities);
+                }
+            }
+
+            // 4. time_refs: giữ tối đa 2 mốc thời gian cụ thể
+            Object timeObj = normalized.get("time_refs");
+            if (timeObj instanceof List<?> timeList && !timeList.isEmpty()) {
+                List<String> validTimes = new ArrayList<>();
+                for (Object t : timeList) {
+                    if (t != null) {
+                        String st = t.toString().trim().toLowerCase(Locale.ROOT);
+                        if (!st.isBlank() && !validTimes.contains(st)) {
+                            validTimes.add(st);
+                        }
+                    }
+                }
+                if (validTimes.isEmpty()) {
+                    normalized.remove("time_refs");
+                } else {
+                    normalized.put("time_refs", validTimes.subList(0, Math.min(2, validTimes.size())));
+                }
+            }
+        }
+
         return normalized;
     }
 
     private String getQueryPrompt() {
         return """
-               Bạn là bộ phân tích Intent câu hỏi cho hệ thống RAG doanh nghiệp. Nhiệm vụ: Trích xuất chính xác JSON Metadata Filter từ câu hỏi người dùng để thực hiện tiền lọc (metadata pre-filtering) cơ sở dữ liệu.
+               Bạn là bộ phân tích Intent câu hỏi cho hệ thống RAG doanh nghiệp. Nhiệm vụ: Trích xuất chính xác và chi tiết JSON Metadata Filter từ câu hỏi người dùng để phục vụ tiền lọc (metadata pre-filtering) cơ sở dữ liệu.
                Trả về DUY NHẤT một object JSON theo đúng schema bên dưới. Không giải thích, không markdown, không backtick, không thêm bất kỳ văn bản nào khác ngoài JSON.
 
                ## SCHEMA
@@ -107,10 +203,10 @@ public class LlmMetadataExtractorServiceImpl implements LlmMetadataExtractorServ
                  "time_refs": ["string (lowercase)", ...]
                }
 
-               ## QUY TẮC TRÍCH XUẤT TỪNG TRƯỜNG (TẤT CẢ VALUE PHẢI LÀ CHỮ THƯỜNG / LOWERCASE, NGẮN GỌN SÚC TÍCH 1-3 TỪ)
+               ## QUY TẮC TRÍCH XUẤT CHI TIẾT (TẤT CẢ VALUE LÀ CHỮ THƯỜNG / LOWERCASE, NGẮN GỌN SÚC TÍCH 1-3 TỪ)
 
-               ### doc_type (CHỈ trích xuất khi câu hỏi nêu rõ hoặc thể hiện mục đích loại tài liệu cụ thể. Nếu không rõ, ĐỂ NULL hoặc KHÔNG TRẢ VỀ)
-               - guide: quy trình, thủ tục, các bước thực hiện, hướng dẫn thao tác, xin cấp/xin nghỉ, cách thức đăng ký/thực hiện/nộp đơn
+               ### 1. doc_type (CHỈ trích xuất khi câu hỏi thể hiện rõ mục đích loại tài liệu cụ thể. Nếu không rõ, ĐỂ NULL hoặc KHÔNG TRẢ VỀ):
+               - guide: quy trình, thủ tục, các bước thực hiện, hướng dẫn thao tác, xin cấp/xin nghỉ, cách thức nộp đơn/đăng ký
                - regulation: quy định, chính sách, điều khoản, nội quy, quy chế, tiêu chuẩn, điều kiện, chế độ, mức phụ cấp/lương thưởng/trợ cấp/phạt
                - analysis: phân tích, đánh giá, báo cáo nghiên cứu, so sánh chuyên sâu
                - transaction: hợp đồng, hóa đơn, biên bản giao dịch, chứng từ, đơn hàng
@@ -120,7 +216,7 @@ public class LlmMetadataExtractorServiceImpl implements LlmMetadataExtractorServ
                - literature: văn hóa doanh nghiệp, phong tục, tập quán, lễ hội, văn học, giải trí, địa danh, di tích
                - Nếu không thuộc các loại trên hoặc không thể hiện rõ loại tài liệu → ĐỂ NULL hoặc ĐỂ RỖNG (không tự ép về "other").
 
-               ### topics (CHỈ trích xuất khi câu hỏi đề cập rõ chủ đề chuyên môn cụ thể. Nếu không rõ chủ đề, ĐỂ MẢNG RỖNG [])
+               ### 2. topics (CHỈ trích xuất khi câu hỏi đề cập rõ chủ đề chuyên môn cụ thể. Có thể chọn 1-2 topics liên quan nhất. Nếu không rõ chủ đề, ĐỂ MẢNG RỖNG []):
                - hr_policy: chính sách nhân sự, tuyển dụng, nghỉ phép, nghỉ thai sản, đi làm muộn, bảo hiểm, hợp đồng lao động
                - compensation_benefits: lương thưởng, phụ cấp (ăn trưa, gửi xe, đi lại, công tác), phúc lợi, trợ cấp
                - finance_accounting: tài chính, kế toán, thuế, tạm ứng, thanh toán, ngân sách, vay vốn
@@ -132,29 +228,24 @@ public class LlmMetadataExtractorServiceImpl implements LlmMetadataExtractorServ
                - board_direction: chỉ đạo, nghị quyết, quyết định từ Ban Giám Đốc (BOARD)
                - general_info: thông tin chung khác (văn hóa, đời sống, địa danh, khái niệm tổng quát)
 
-               ### entities (trích xuất kĩ lưỡng các thực thể/địa danh/khái niệm khi xuất hiện trong câu hỏi, dạng "type:value" chữ thường, CỰC KỲ NGẮN GỌN SÚC TÍCH, CHỈ LẤY TỪ KHÓA CHÍNH CỐT LÕI NHẤT, KHOẢNG 1-2 TỪ)
-               - Mọi giá trị thực thể/khái niệm (`type:value`) phải cực kỳ NGẮN GỌN, SÚC TÍCH (chỉ 1-2 từ cốt lõi nhất), loại bỏ hoàn toàn các từ nghi vấn hay từ nối rườm rà.
-               - Ví dụ:
-                 - "quy trình xin nghỉ phép năm" → `concept:nghỉ phép`
-                 - "các danh lam thắng cảnh ở ninh bình" → `loc:ninh bình`, `concept:danh thắng` (hoặc `concept:danh lam thắng cảnh`)
-                 - "phụ cấp ăn trưa của thực tập sinh" → `person:thực tập sinh`, `concept:ăn trưa`
+               ### 3. entities (Trích xuất đầy đủ, chi tiết các thực thể, đối tượng và khái niệm nòng cốt xuất hiện trong câu hỏi, dạng "type:value" chữ thường, ngắn gọn 1-2 từ):
+               - Trích xuất cả thực thể định danh cụ thể (dept, loc, law, org, person, product, tech) VÀ các khái niệm/chủ đề nòng cốt (concept).
                - Phân loại các type:
-                 - org: tên/loại tổ chức (org:vccorp, org:ngân hàng)
-                 - dept: tên phòng ban (dept:phòng nhân sự, dept:phòng kế toán)
-                 - person: tên người, chức danh, đối tượng (person:nguyễn văn a, person:giám đốc, person:thực tập sinh)
-                 - product: tên sản phẩm (product:lotus, product:thẻ tín dụng)
-                 - law: tên văn bản pháp luật (law:thông tư 39, law:nội quy lao động)
-                 - standard: tiêu chuẩn (standard:iso 27001)
-                 - tech: công nghệ, phần mềm (tech:kubernetes, tech:docker)
-                 - loc: địa danh, danh thắng (loc:hà nội, loc:bái đính, loc:phát diệm, loc:ninh bình)
-                 - concept: khái niệm, đề mục, chế độ, quyền lợi ngắn gọn (concept:danh lam thắng cảnh, concept:di tích lịch sử, concept:thai sản, concept:ăn trưa, concept:gửi xe)
+                 + dept: tên phòng ban (vd: dept:phòng nhân sự, dept:phòng kế toán)
+                 + loc: địa danh, danh thắng (vd: loc:bái đính, loc:ninh bình, loc:hà nội, loc:phát diệm)
+                 + law: tên văn bản, quy định (vd: law:thông tư 39, law:nội quy lao động)
+                 + org: tên công ty, tổ chức (vd: org:vccorp)
+                 + person: đối tượng, chức danh (vd: person:thực tập sinh, person:nhân viên, person:giám đốc)
+                 + product: sản phẩm, dịch vụ (vd: product:lotus, product:thẻ tín dụng)
+                 + tech: công nghệ, phần mềm (vd: tech:kubernetes, tech:docker)
+                 + concept: khái niệm, chế độ, từ khóa nghiệp vụ cụ thể (vd: concept:thai sản, concept:ăn trưa, concept:gửi xe, concept:nghỉ phép, concept:danh lam thắng cảnh)
 
-               ### time_refs (mốc thời gian cụ thể dạng YYYY, YYYY-QN, YYYY-MM HOẶC thời gian tương đối như "2 năm", "đầu năm", "cuối quý", chữ thường ngắn gọn. Nếu không có để [])
+               ### 4. time_refs (Mốc thời gian cụ thể dạng yyyy, yyyy-qn, yyyy-mm hoặc thời gian tương đối ngắn gọn xuất hiện trong câu hỏi. Nếu không có để []):
 
                ## QUY TẮC ĐẦU RA
-               TẤT CẢ CÁC VALUE PHẢI VIẾT BẰNG CHỮ THƯỜNG (LOWERCASE), NGẮN GỌN SÚC TÍCH (1-2 TỪ). NẾU KHÔNG CÓ THÔNG TIN THÌ ĐỂ RỖNG/NULL.
+               TẤT CẢ VALUE LÀ CHỮ THƯỜNG (LOWERCASE), NGẮN GỌN (1-2 TỪ). NẾU KHÔNG CÓ THÔNG TIN THÌ ĐỂ RỖNG HOẶC NULL.
 
-               ## VÍ DỤ OUTPUT
+               ## VÍ DỤ OUTPUT CHI TIẾT:
                Q: "Quy trình xin nghỉ thai sản năm 2026 của phòng Nhân sự"
                → {"doc_type":"guide","topics":["hr_policy"],"entities":["dept:phòng nhân sự","concept:thai sản"],"time_refs":["2026"]}
 
@@ -162,7 +253,10 @@ public class LlmMetadataExtractorServiceImpl implements LlmMetadataExtractorServ
                → {"doc_type":"regulation","topics":["compensation_benefits"],"entities":["person:thực tập sinh","concept:ăn trưa","concept:gửi xe"],"time_refs":[]}
 
                Q: "Thông tin danh lam thắng cảnh Bái Đính Ninh Bình"
-               → {"doc_type":null,"topics":[],"entities":["loc:bái đính","loc:ninh bình","concept:danh lam thắng cảnh"],"time_refs":[]}
+               → {"doc_type":"literature","topics":[],"entities":["loc:bái đính","loc:ninh bình","concept:danh lam thắng cảnh"],"time_refs":[]}
+
+               Q: "Chế độ nghỉ thai sản theo quy định hiện hành"
+               → {"doc_type":"regulation","topics":["hr_policy"],"entities":["concept:thai sản"],"time_refs":[]}
 
                Q: "Hỏi về các chính sách chung"
                → {"doc_type":null,"topics":[],"entities":[],"time_refs":[]}
